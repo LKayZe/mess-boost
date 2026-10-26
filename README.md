@@ -1,94 +1,176 @@
 # Relais boosts X → Telegram
 
-Surveille le profil X de [@JournalDuBet](https://x.com/JournalDuBet) et retransmet dans un canal Telegram
+Surveille le profil X de [@JournalDuBet](https://x.com/JournalDuBet) et retransmet dans **ton** canal Telegram
 chaque post qui commence par :
 
 - `🟢 BOOST U /` (Unibet)
 - `⚫️ BOOST W /` (Winamax)
 - `🔴 BOOST B /` (Betclic)
 
-Le texte, la ou les images et le lien du post sont envoyés. Le bot lit la page publique du profil
-toutes les ~60 s, sans compte X ni API payante.
+Le texte, la ou les images et le lien du post sont envoyés. Le relais lit la page publique du profil
+toutes les ~60 s, sans API payante.
 
-## 1. Créer le bot Telegram (une seule fois)
+## Ce qu'il te faut
 
-1. Dans Telegram, ouvre **@BotFather**, envoie `/newbot`, choisis un nom puis un identifiant finissant par `bot`.
-   BotFather te donne un **token** (`1234567890:AAH…`).
-2. Ouvre ton canal → **Paramètres → Administrateurs → Ajouter un administrateur** → cherche ton bot →
-   laisse **Publier des messages** activé → Enregistrer.
+- Un **Mac** qui reste allumé : le relais tourne sur ton ordinateur et s'arrête quand le Mac est éteint
+  ou l'écran du MacBook fermé.
+- **Telegram**, pour créer ton propre bot et ton propre canal. Ne réutilise jamais le token du bot de quelqu'un d'autre.
+- Une dizaine de minutes.
 
-## 2. Configurer
+Toutes les commandes ci-dessous se tapent dans l'app **Terminal** (`Cmd + Espace`, tape « Terminal », Entrée) :
+copie une ligne, colle-la, appuie sur Entrée.
 
-Ouvre le fichier `.env` et remplis :
+## 1. Récupérer le projet
+
+1. Sur la page GitHub du projet, clique sur le bouton vert **Code** → **Download ZIP**.
+2. Dézippe le fichier, renomme le dossier obtenu en `boost-relay`.
+3. Déplace ce dossier dans ton **dossier personnel** (Finder → menu **Aller** → **Départ**, celui avec ta petite maison).
+   ⚠️ Pas dans Documents, Bureau ou Téléchargements : macOS empêche le relais d'y accéder quand il tourne en arrière-plan.
+4. Dans le Terminal, place-toi dans le dossier :
+
+   ```
+   cd ~/boost-relay
+   ```
+
+   Refais cette commande à chaque fois que tu rouvres le Terminal, avant les autres.
+
+## 2. Installer
+
+Colle ce bloc dans le Terminal :
 
 ```
-TELEGRAM_BOT_TOKEN=le token de BotFather
-TELEGRAM_CHAT_ID=@nomducanal
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/playwright install chromium
+cp -n .env.example .env
 ```
 
-Si le canal est **privé**, il n'a pas de @nom. Mets seulement le token, puis lance :
+- Si une fenêtre te propose d'installer les **outils de développement en ligne de commande**, clique sur
+  **Installer**, attends la fin, puis recolle le bloc.
+- Le téléchargement de Chromium (le navigateur invisible du relais) prend quelques minutes.
+
+## 3. Créer ton canal et ton bot Telegram
+
+1. **Le canal** : dans Telegram, crée un nouveau canal (crayon ✏️ → **Nouveau canal**). Public ou privé, au choix.
+2. **Le bot** : ouvre **@BotFather**, envoie `/newbot`, choisis un nom puis un identifiant qui finit par `bot`.
+   BotFather te donne un **token** qui ressemble à `1234567890:AAH…`. Garde-le pour toi.
+3. **Le bot dans le canal** : ouvre ton canal → **Paramètres** → **Administrateurs** → **Ajouter un administrateur** →
+   cherche ton bot → laisse **Publier des messages** activé → **Enregistrer**.
+
+## 4. Remplir le fichier `.env`
+
+Le fichier `.env` contient tes réglages. Il est invisible dans le Finder (son nom commence par un point),
+ouvre-le depuis le Terminal :
+
+```
+open -e .env
+```
+
+Remplis les deux premières lignes, puis enregistre (`Cmd + S`) :
+
+```
+TELEGRAM_BOT_TOKEN=le token donné par BotFather
+TELEGRAM_CHAT_ID=@nomdetoncanal
+```
+
+**Si ton canal est privé**, il n'a pas de @nom. Mets seulement le token, publie n'importe quel message
+dans le canal, puis lance :
 
 ```
 .venv/bin/python bot.py chat-id
 ```
 
-et recopie la ligne `TELEGRAM_CHAT_ID=-100…` affichée dans `.env`.
+Recopie dans `.env` la ligne `TELEGRAM_CHAT_ID=-100…` qui correspond à ton canal.
 
-## 3. Tester
+**Facultatif : être prévenu si le relais tombe en panne.** Envoie `/start` à ton bot en message privé,
+relance `.venv/bin/python bot.py chat-id`, et recopie le nombre de la ligne marquée `private` dans
+`TELEGRAM_ALERT_CHAT_ID=`.
+
+## 5. Tester
 
 ```
-.venv/bin/python bot.py test     # envoie un message de test dans le canal
+.venv/bin/python bot.py test     # envoie un message de test dans ton canal
 .venv/bin/python bot.py check    # affiche les derniers posts lus sur X et marque les boosts
 ```
 
-## 4. Lancer
+Si le message de test arrive dans ton canal et que `check` affiche des posts, tout est prêt.
 
-Le relais est installé comme service macOS (`~/Library/LaunchAgents/com.alexb.boost-relay.plist`) :
-il démarre tout seul à l'ouverture de session, tourne en arrière-plan et redémarre s'il plante.
-Il empêche la mise en veille du Mac, mais **s'arrête si le Mac est éteint ou l'écran du MacBook fermé**.
-Au réveil, il renvoie les boosts de moins de 2 h encore visibles sur le profil.
-
-Suivre ce qu'il fait : `tail -f bot.log` (une ligne « Lecture de X OK » par heure, une ligne par boost envoyé).
+## 6. Lancer le relais en continu
 
 ```
-launchctl bootout gui/$(id -u)/com.alexb.boost-relay                                  # arrêter
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.alexb.boost-relay.plist   # relancer
-launchctl kickstart -k gui/$(id -u)/com.alexb.boost-relay                             # redémarrer (après modif du .env)
+bash service.sh install
 ```
 
-Pour le désactiver définitivement : l'arrêter, puis supprimer le fichier `.plist`.
-`./start.sh` lance le relais dans un Terminal à la place du service. Ne fais jamais tourner les deux
-en même temps.
+Le relais est maintenant un service de ton Mac : il démarre tout seul quand tu ouvres ta session,
+tourne en arrière-plan (tu peux fermer le Terminal), redémarre s'il plante et empêche le Mac de se mettre
+en veille. Après une coupure (Mac éteint, écran fermé), il envoie les boosts de moins de 2 h encore
+visibles sur le profil.
+
+| Commande | Effet |
+|---|---|
+| `bash service.sh status` | dit si le relais tourne |
+| `bash service.sh stop` | arrête le relais |
+| `bash service.sh start` | relance le relais |
+| `bash service.sh restart` | redémarre le relais (à faire après chaque modification du `.env`) |
+| `bash service.sh uninstall` | supprime le service : le relais ne se lancera plus tout seul |
+
+Pour voir ce qu'il fait : `tail -f bot.log`. Tu y trouves une ligne « Lecture de X OK » par heure et une
+ligne par boost envoyé. `Ctrl + C` ferme l'affichage sans arrêter le relais.
+
+Sans service, tu peux aussi lancer `bash start.sh` : le relais tourne tant que la fenêtre du Terminal
+reste ouverte. Ne fais jamais tourner les deux en même temps, sinon chaque boost est envoyé deux fois.
 
 ## Réglages (`.env`)
 
+Après une modification, enregistre puis lance `bash service.sh restart`.
+
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `POLL_SECONDS` | intervalle entre deux vérifications | `60` |
+| `TELEGRAM_BOT_TOKEN` | token de ton bot (BotFather) | à remplir |
+| `TELEGRAM_CHAT_ID` | ton canal : `@nom` ou `-100…` | à remplir |
+| `TELEGRAM_ALERT_CHAT_ID` | ton identifiant Telegram perso pour être prévenu en cas de panne | vide |
+| `POLL_SECONDS` | intervalle entre deux vérifications (secondes) | `60` |
 | `MAX_AGE_MINUTES` | un boost plus ancien n'est pas envoyé (ex. au redémarrage) | `120` |
 | `INCLUDE_LINK` | ajoute le lien du post X sous le message | `true` |
-| `TELEGRAM_ALERT_CHAT_ID` | ton identifiant Telegram perso pour être prévenu si le relais tombe en panne | vide |
+| `BROWSER_CHANNEL` | navigateur utilisé, laisse `chromium` | `chromium` |
 
-## Si X bloque la lecture sans compte
+`BROWSER_CHANNEL=chrome` utiliserait ton Google Chrome : macOS le confondrait avec l'instance invisible du
+relais, et Chrome ne s'ouvrirait plus quand tu cliques dessus.
 
-Si `bot.log` affiche des erreurs « aucun post affiché » (capture dans `debug.png`), connecte le relais
-à un **compte X secondaire** (jamais ton compte principal) :
+## Si ça ne marche pas
 
-```
-.venv/bin/python bot.py login
-```
+- **`bot.py test` échoue** : vérifie le token dans `.env` et que le bot est bien administrateur du canal.
+- **`bot.py chat-id` dit « Aucun canal trouvé »** : ajoute le bot comme administrateur, publie un message
+  dans le canal, puis relance la commande.
+- **Rien n'arrive dans le canal** : lance `bash service.sh status`, puis regarde la fin de `bot.log`
+  (`tail -50 bot.log`) et `crash.log`.
+- **`bot.log` affiche « aucun post affiché »** (capture d'écran dans `debug.png`) : X bloque la lecture
+  sans compte. Connecte le relais à un **compte X secondaire**, jamais ton compte principal :
 
-Une fenêtre Chrome s'ouvre : connecte-toi, puis appuie sur Entrée dans le Terminal. Le relais doit
-être arrêté pendant cette opération. Pour se déconnecter, supprime le dossier `browser_profile`.
+  ```
+  bash service.sh stop
+  .venv/bin/python bot.py login
+  bash service.sh start
+  ```
 
-## Installation sur un autre ordinateur
+  Une fenêtre de navigateur s'ouvre : connecte-toi, puis appuie sur Entrée dans le Terminal.
+  Pour déconnecter le relais de X, supprime le dossier `browser_profile`.
 
-```
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/playwright install chromium        # sous Linux : --with-deps chromium
-cp .env.example .env
-```
+## Mettre à jour
 
-Le bot utilise son propre Chromium, pas ton Google Chrome. Avec `BROWSER_CHANNEL=chrome`, macOS confondrait
-l'instance invisible du bot avec ton Chrome, qui ne s'ouvrirait plus quand tu cliques dessus.
+Retélécharge le ZIP, copie son contenu dans ton dossier `boost-relay` en remplaçant les fichiers, puis lance
+`bash service.sh restart`. Tes réglages (`.env`) et ta session X (`browser_profile`) ne sont pas dans le ZIP,
+ils ne sont donc pas écrasés.
+
+## À ne jamais partager
+
+- Le fichier **`.env`** : il contient le token de ton bot. Avec, n'importe qui peut publier dans ton canal.
+- Le dossier **`browser_profile`** : il contient ta session X. Avec, n'importe qui peut utiliser ton compte X.
+
+Ni l'un ni l'autre n'est envoyé sur GitHub (voir `.gitignore`).
+
+## Sous Linux
+
+Le relais fonctionne aussi. À l'étape 2, remplace la troisième ligne par
+`.venv/bin/playwright install --with-deps chromium`, puis lance-le avec `bash start.sh`.
+`service.sh` ne marche que sur Mac.
