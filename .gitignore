@@ -1,0 +1,17 @@
+# Secrets
+.env
+
+# Session X (cookies de connexion)
+browser_profile/
+
+# Environnement Python
+.venv/
+__pycache__/
+
+# Fichiers générés par le relais
+bot.log
+crash.log
+debug.png
+seen.json
+
+.DS_Store
