@@ -1,0 +1,12 @@
+.git
+.github
+.venv
+.env
+browser_profile
+*.log
+seen.json
+heartbeat
+debug.png
+tests
+__pycache__
+.pytest_cache

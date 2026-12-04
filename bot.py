@@ -9,11 +9,16 @@ Commandes :
   python bot.py chat-id    affiche l'identifiant du canal Telegram (une fois le bot admin du canal)
   python bot.py test       envoie un message de test dans le canal
   python bot.py login      (optionnel) se connecter à X avec un compte secondaire
+  python bot.py healthcheck  code 0 si le relais tourne (healthcheck Docker / Coolify)
+
+Sur un serveur (Docker, Coolify), tous les réglages passent par des variables d'environnement
+et les données (session X, posts déjà envoyés, logs) vont dans DATA_DIR (un volume persistant).
 """
 
 import argparse
 import json
 import logging
+import logging.handlers
 import os
 import random
 import re
@@ -45,11 +50,20 @@ INCLUDE_LINK = os.getenv("INCLUDE_LINK", "true").strip().lower() in ("1", "true"
 # Avec « chrome », macOS confond l'instance invisible du bot avec le vrai Chrome, qui ne s'ouvre plus.
 # Vide = Chromium allégé (headless shell), auquel X affiche une page blanche.
 BROWSER_CHANNEL = os.getenv("BROWSER_CHANNEL", "chromium").strip() or None
+# Session X d'un compte secondaire, pour un serveur sans écran où « bot.py login » est impossible :
+# valeurs des cookies « auth_token » et « ct0 » de x.com (voir README).
+X_AUTH_TOKEN = os.getenv("X_AUTH_TOKEN", "").strip()
+X_CT0 = os.getenv("X_CT0", "").strip()
 
 PROFILE_URL = f"https://x.com/{X_USERNAME}"
-BROWSER_PROFILE_DIR = BASE_DIR / "browser_profile"
-SEEN_FILE = BASE_DIR / "seen.json"
-DEBUG_SCREENSHOT = BASE_DIR / "debug.png"
+# Dossier des données qui doivent survivre aux redémarrages (session X, posts déjà envoyés, logs).
+# Par défaut le dossier du projet ; en Docker, un volume monté (ex. DATA_DIR=/data).
+DATA_DIR = Path(os.getenv("DATA_DIR", "").strip() or BASE_DIR)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+BROWSER_PROFILE_DIR = DATA_DIR / "browser_profile"
+SEEN_FILE = DATA_DIR / "seen.json"
+DEBUG_SCREENSHOT = DATA_DIR / "debug.png"
+HEARTBEAT_FILE = DATA_DIR / "heartbeat"  # mis à jour à chaque tour de boucle, lu par « healthcheck »
 
 # « 🟢 BOOST U / », « ⚫️ BOOST W / », « 🔴 BOOST B / » — emoji facultatif, espaces et casse tolérés.
 BOOST_RE = re.compile(r"^\s*(?:[🟢⚫🔴]\s*)?BOOST\s*[UWB]\s*/", re.IGNORECASE)
@@ -57,6 +71,8 @@ TRUNCATION_MARKERS = ("Voir plus", "Afficher plus", "Show more")
 ALERT_AFTER_FAILURES = 5
 MAX_BACKOFF_FACTOR = 15
 HEARTBEAT_EVERY = 60  # une ligne « Lecture de X OK » environ toutes les heures
+# Plus long tour de boucle possible : attente maximale (backoff) + aléa + délais de chargement de la page.
+HEALTHCHECK_MAX_AGE = POLL_SECONDS * MAX_BACKOFF_FACTOR + 15 + 300
 MAX_BROWSER_FAILURES = 3  # au-delà, on quitte pour repartir avec un navigateur neuf
 # Inutiles pour lire les posts et coûteux en RAM/CPU. Les photos des posts restent autorisées :
 # X n'affiche certaines images (donc leur adresse) qu'une fois chargées.
@@ -106,7 +122,12 @@ def setup_logging():
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-7s %(message)s",
         datefmt="%d/%m %H:%M:%S",
-        handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(BASE_DIR / "bot.log", encoding="utf-8")],
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            # Taille bornée : sur un serveur, le relais tourne des mois sans qu'on vide le fichier.
+            logging.handlers.RotatingFileHandler(DATA_DIR / "bot.log", maxBytes=1_000_000, backupCount=3,
+                                                 encoding="utf-8"),
+        ],
     )
 
 
@@ -129,6 +150,12 @@ def open_browser(p, headless):
         viewport={"width": 1280, "height": 1000},
         args=["--disable-blink-features=AutomationControlled"] + (LIGHT_BROWSER_ARGS if headless else []),
     )
+    if X_AUTH_TOKEN and X_CT0:
+        context.add_cookies([
+            {"name": name, "value": value, "domain": ".x.com", "path": "/", "secure": True,
+             "httpOnly": name == "auth_token", "sameSite": "None"}
+            for name, value in (("auth_token", X_AUTH_TOKEN), ("ct0", X_CT0))
+        ])
     if headless:
         def block_heavy(route):
             request = route.request
@@ -284,6 +311,25 @@ def save_seen(seen):
 # Commandes
 # ---------------------------------------------------------------------------
 
+def beat():
+    try:
+        HEARTBEAT_FILE.write_text(str(int(time.time())))
+    except OSError as exc:
+        log.warning("Heartbeat non écrit : %s", exc)
+
+
+def healthcheck():
+    """Code 0 si la boucle du relais a tourné récemment (le relais peut être en échec de lecture de X :
+    ça se voit dans les logs et l'alerte Telegram, et redémarrer le conteneur n'y changerait rien)."""
+    try:
+        age = time.time() - int(HEARTBEAT_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        sys.exit("unhealthy : pas encore de heartbeat")
+    if age > HEALTHCHECK_MAX_AGE:
+        sys.exit(f"unhealthy : dernier tour de boucle il y a {age:.0f} s")
+    print(f"healthy : dernier tour de boucle il y a {age:.0f} s")
+
+
 def keep_mac_awake():
     # Empêche la mise en veille tant que ce processus vit ; caffeinate s'arrête tout seul avec lui.
     if sys.platform == "darwin":
@@ -297,10 +343,12 @@ def run():
     checks = 0
     browser_failures = 0
     keep_mac_awake()
-    log.info("Surveillance de %s toutes les ~%s s", PROFILE_URL, POLL_SECONDS)
+    log.info("Surveillance de %s toutes les ~%s s%s", PROFILE_URL, POLL_SECONDS,
+             " (session X fournie par cookies)" if X_AUTH_TOKEN and X_CT0 else "")
     with sync_playwright() as p:
         context = open_browser(p, headless=True)
         while True:
+            beat()
             try:
                 posts = read_posts(context)
                 if failures:
@@ -379,6 +427,8 @@ def send_test():
 
 
 def login():
+    if sys.platform.startswith("linux") and not os.getenv("DISPLAY"):
+        sys.exit("❌ Pas d'écran sur ce serveur : renseigne plutôt X_AUTH_TOKEN et X_CT0 (voir README).")
     with sync_playwright() as p:
         context = open_browser(p, headless=False)
         page = context.pages[0] if context.pages else context.new_page()
@@ -394,8 +444,10 @@ def login():
 
 def main():
     parser = argparse.ArgumentParser(description="Relais des boosts X → Telegram")
-    parser.add_argument("command", nargs="?", default="run", choices=["run", "check", "chat-id", "test", "login"])
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "check", "chat-id", "test", "login", "healthcheck"])
     command = parser.parse_args().command
+    if command == "healthcheck":  # appelé toutes les minutes par Docker : pas de log
+        return healthcheck()
     setup_logging()
     # À l'extinction du Mac (SIGTERM), on sort proprement pour fermer Chrome avec nous.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

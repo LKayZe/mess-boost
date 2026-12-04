@@ -133,6 +133,8 @@ Après une modification, enregistre puis lance `bash service.sh restart`.
 | `MAX_AGE_MINUTES` | un boost plus ancien n'est pas envoyé (ex. au redémarrage) | `120` |
 | `INCLUDE_LINK` | ajoute le lien du post X sous le message | `true` |
 | `BROWSER_CHANNEL` | navigateur utilisé, laisse `chromium` | `chromium` |
+| `X_AUTH_TOKEN`, `X_CT0` | session d'un compte X secondaire, pour un serveur (voir « Héberger avec Coolify ») | vide |
+| `DATA_DIR` | dossier de `seen.json`, `browser_profile`, `bot.log` | dossier du projet (`/data` en Docker) |
 
 `BROWSER_CHANNEL=chrome` utiliserait ton Google Chrome : macOS le confondrait avec l'instance invisible du
 relais, et Chrome ne s'ouvrirait plus quand tu cliques dessus.
@@ -174,3 +176,54 @@ Ni l'un ni l'autre n'est envoyé sur GitHub (voir `.gitignore`).
 Le relais fonctionne aussi. À l'étape 2, remplace la troisième ligne par
 `.venv/bin/playwright install --with-deps chromium`, puis lance-le avec `bash start.sh`.
 `service.sh` ne marche que sur Mac.
+
+## Héberger avec Coolify (déploiement automatique)
+
+Le relais tourne 24h/24 sur un VPS où est installé [Coolify](https://coolify.io). Chaque push sur `main`
+lance les tests, puis — s'ils passent — demande à Coolify de reconstruire l'image et de relancer le relais
+(workflow `.github/workflows/deploy.yml`). Une pull request lance seulement les tests.
+
+```
+git push main ──► GitHub Actions : pytest ──► POST /api/v1/deploy ──► Coolify : build Dockerfile ──► relais relancé
+                                      └─ échec : rien n'est déployé, l'ancienne version continue de tourner
+```
+
+Mémoire : Chromium prend 300 à 500 Mo. Avec Coolify et d'autres projets sur le même serveur, vise 2 Go de RAM au minimum.
+
+### La ressource Coolify
+
+Projet → *New resource → Private Repository (with Deploy Key)* :
+
+- dépôt en `git@github.com:…/mess-boost.git`, branche `main`, build pack **Dockerfile** ;
+- *Domains* : aucun (le relais n'a pas de site web) ;
+- *Persistent Storage* : volume monté sur **`/data`** — sinon la mémoire des boosts envoyés est perdue
+  à chaque déploiement et les boosts des 2 dernières heures repartent en double ;
+- *Healthcheck* : type *Container command*, commande `python bot.py healthcheck`,
+  intervalle 60 s, timeout 10 s, 3 essais, start period 120 s ;
+- *Advanced → Container naming* : **Consistent name (no rolling updates)**, sinon deux relais tournent
+  en même temps pendant chaque déploiement et chaque boost part en double ;
+- *Environment Variables* : `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, et au besoin `TELEGRAM_ALERT_CHAT_ID`,
+  `X_AUTH_TOKEN`, `X_CT0`, `POLL_SECONDS`…
+
+Pour la CI/CD : un token d'API Coolify avec la seule permission **deploy**, limité à cette ressource, puis dans GitHub
+(*Settings → Secrets and variables → Actions*) les secrets `COOLIFY_URL` (sans `/` final) et `COOLIFY_TOKEN`.
+L'identifiant de la ressource (`APP_UUID`) est écrit dans le workflow.
+
+### Si X bloque la lecture depuis le serveur
+
+Les adresses IP de serveurs sont plus souvent bloquées par X que celles d'une box. Si les logs affichent
+« aucun post affiché » (capture dans `/data/debug.png`), donne au relais la session d'un **compte X secondaire**,
+jamais ton compte principal. `bot.py login` ne marche pas sur un serveur sans écran, on passe donc par deux cookies :
+
+1. Sur ton ordinateur, connecte-toi à x.com avec le compte secondaire.
+2. Outils de développement (`F12`) → onglet **Application** (Chrome) ou **Stockage** (Firefox) → **Cookies** → `https://x.com`.
+3. Copie les valeurs de `auth_token` et `ct0` dans les variables `X_AUTH_TOKEN` et `X_CT0` de Coolify, puis **Restart**.
+4. Ne te déconnecte pas de ce compte sur ton ordinateur : la déconnexion invalide la session du relais aussi.
+   Ferme simplement l'onglet.
+
+Ces deux valeurs donnent accès au compte X : traite-les comme un mot de passe.
+
+### Changer un réglage
+
+Modifie la variable dans *Environment Variables*, puis **Restart** (il n'y a pas de fichier `.env` dans le conteneur).
+Les logs sont dans l'onglet *Logs* de la ressource, et dans `/data/bot.log`.

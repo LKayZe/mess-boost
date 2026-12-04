@@ -1,0 +1,51 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:   # bouton « Run workflow » pour relancer tests + déploiement à la main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Tests
+        run: python -m pytest -q
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      COOLIFY_URL: ${{ secrets.COOLIFY_URL }}       # ex. https://coolify.13.50.226.35.sslip.io (sans / final)
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}   # Coolify > Keys & Tokens > API Tokens (permission « deploy »)
+      APP_UUID: __APP_UUID__                        # ressource mess-boost dans Coolify
+    steps:
+      - name: Vérifier les secrets
+        run: |
+          missing=""
+          [ -n "$COOLIFY_URL" ]   || missing="$missing COOLIFY_URL"
+          [ -n "$COOLIFY_TOKEN" ] || missing="$missing COOLIFY_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::error::Secrets manquants :$missing (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+
+      - name: Lancer le déploiement Coolify
+        run: |
+          curl --fail-with-body -sS --max-time 30 -X POST \
+            -H "Authorization: Bearer $COOLIFY_TOKEN" \
+            "$COOLIFY_URL/api/v1/deploy?uuid=$APP_UUID&force=false"
+          echo
+          echo "✅ Déploiement demandé à Coolify (suivi : Deployment Logs de la ressource mess-boost)"
