@@ -30,7 +30,7 @@ jobs:
     env:
       COOLIFY_URL: ${{ secrets.COOLIFY_URL }}       # ex. https://coolify.13.50.226.35.sslip.io (sans / final)
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}   # Coolify > Keys & Tokens > API Tokens (permission « deploy »)
-      APP_UUID: __APP_UUID__                        # ressource mess-boost dans Coolify
+      APP_UUID: 7s6k9vhh3osbyynjw2dbg4xl                     # ressource mess-boost dans Coolify
     steps:
       - name: Vérifier les secrets
         run: |
