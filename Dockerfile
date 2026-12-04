@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -10,7 +10,10 @@ WORKDIR /app
 
 # Chromium et ses dépendances système (polices, libs graphiques) : l'étape la plus longue, mise en cache.
 COPY requirements.txt .
-RUN pip install -r requirements.txt \
+# libatomic1 : requis par le Node embarqué de Playwright, absent de l'image slim.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && pip install -r requirements.txt \
  && playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
 
