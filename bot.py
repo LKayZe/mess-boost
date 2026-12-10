@@ -74,11 +74,20 @@ HEARTBEAT_EVERY = 60  # une ligne « Lecture de X OK » environ toutes les heure
 # Plus long tour de boucle possible : attente maximale (backoff) + aléa + délais de chargement de la page.
 HEALTHCHECK_MAX_AGE = POLL_SECONDS * MAX_BACKOFF_FACTOR + 15 + 300
 MAX_BROWSER_FAILURES = 3  # au-delà, on quitte pour repartir avec un navigateur neuf
+# Chromium (et le pilote Node de Playwright) grossissent au fil des heures sur un site aussi lourd que X :
+# on referme tout et on relance un navigateur neuf toutes les N vérifications (~30 min par défaut).
+BROWSER_RECYCLE_CHECKS = int(os.getenv("BROWSER_RECYCLE_CHECKS", "30"))
 # Inutiles pour lire les posts et coûteux en RAM/CPU. Les photos des posts restent autorisées :
 # X n'affiche certaines images (donc leur adresse) qu'une fois chargées.
 BLOCKED_RESOURCES = {"image", "media", "font"}
 ALLOWED_IMAGES = "pbs.twimg.com/media/"
-LIGHT_BROWSER_ARGS = ["--autoplay-policy=user-gesture-required", "--mute-audio", "--disable-gpu"]
+LIGHT_BROWSER_ARGS = [
+    "--autoplay-policy=user-gesture-required", "--mute-audio", "--disable-gpu",
+    # Mémoire : /dev/shm ne fait que 64 Mo dans Docker (Chromium y plante), un seul onglet à la fois
+    # suffit, et rien ne doit tourner en arrière-plan entre deux vérifications.
+    "--disable-dev-shm-usage", "--renderer-process-limit=2", "--disable-background-networking",
+    "--disable-extensions", "--disable-component-update", "--js-flags=--max-old-space-size=384",
+]
 
 # Lit les posts affichés sur la page de profil. Fonctionne avec la nouvelle interface de X
 # (div[dir=auto].whitespace-pre-wrap) comme avec l'ancienne (data-testid="tweetText").
@@ -138,9 +147,11 @@ def setup_logging():
 def open_browser(p, headless):
     # X renvoie une erreur 403 aux navigateurs dont l'user-agent contient « HeadlessChrome » :
     # on récupère celui du Chrome installé et on le corrige.
-    probe = p.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-    user_agent = probe.new_page().evaluate("navigator.userAgent").replace("HeadlessChrome", "Chrome")
-    probe.close()
+    probe = p.chromium.launch(channel=BROWSER_CHANNEL, headless=True, args=LIGHT_BROWSER_ARGS)
+    try:
+        user_agent = probe.new_page().evaluate("navigator.userAgent").replace("HeadlessChrome", "Chrome")
+    finally:
+        probe.close()                   # même en cas d'erreur : sinon ce Chromium reste ouvert
     context = p.chromium.launch_persistent_context(
         str(BROWSER_PROFILE_DIR),
         channel=BROWSER_CHANNEL,
@@ -167,6 +178,15 @@ def open_browser(p, headless):
         for page in context.pages:  # onglet vide ouvert d'office
             page.close()
     return context
+
+
+def recycle_browser(p, context):
+    """Referme le navigateur (tous ses processus) et en relance un neuf, pour borner sa mémoire."""
+    try:
+        context.close()
+    except PlaywrightError as exc:
+        log.warning("Fermeture du navigateur : %s", str(exc).splitlines()[0])
+    return open_browser(p, headless=True)
 
 
 def read_posts(context):
@@ -347,8 +367,13 @@ def run():
              " (session X fournie par cookies)" if X_AUTH_TOKEN and X_CT0 else "")
     with sync_playwright() as p:
         context = open_browser(p, headless=True)
+        since_launch = 0
         while True:
             beat()
+            if since_launch >= BROWSER_RECYCLE_CHECKS:
+                context = recycle_browser(p, context)
+                since_launch = 0
+            since_launch += 1
             try:
                 posts = read_posts(context)
                 if failures:
