@@ -86,6 +86,9 @@ class FakeContext:
     def add_cookies(self, cookies):
         self.cookies += cookies
 
+    def close(self):
+        pass
+
     def route(self, *_):
         pass
 
@@ -132,3 +135,83 @@ def test_sans_cookies_aucune_session_injectee(monkeypatch):
     p = FakePlaywright()
     bot.open_browser(p, headless=True)
     assert p.context.cookies == []
+
+
+def test_options_memoire_du_navigateur():
+    p = FakePlaywright()
+    bot.open_browser(p, headless=True)
+    args = p.kwargs["args"]
+    assert "--disable-dev-shm-usage" in args and "--renderer-process-limit=2" in args
+
+
+def test_sonde_fermee_meme_en_cas_d_erreur():
+    closed = []
+
+    class Page:
+        def evaluate(self, _):
+            raise bot.PlaywrightError("crash")
+
+    class Browser:
+        def new_page(self):
+            return Page()
+
+        def close(self):
+            closed.append(True)
+
+    p = FakePlaywright()
+    p.chromium.launch = lambda **_: Browser()
+    try:
+        bot.open_browser(p, headless=True)
+    except bot.PlaywrightError:
+        pass
+    assert closed == [True]
+
+
+def test_navigateur_recycle():
+    old, new = FakeContext(), FakeContext()
+    closed = []
+    old.close = lambda: closed.append("old")
+    p = FakePlaywright()
+    p.context = new
+    assert bot.recycle_browser(p, old) is new and closed == ["old"]
+
+    def boom():
+        raise bot.PlaywrightError("déjà fermé")
+    old.close = boom
+    assert bot.recycle_browser(p, old) is new           # une erreur de fermeture ne bloque pas la relance
+
+
+def test_boucle_relance_le_navigateur(monkeypatch):
+    """Toutes les BROWSER_RECYCLE_CHECKS vérifications, la boucle relance un navigateur neuf."""
+    monkeypatch.setattr(bot, "BROWSER_RECYCLE_CHECKS", 2)
+    monkeypatch.setattr(bot, "require_telegram", lambda: None)
+    monkeypatch.setattr(bot, "keep_mac_awake", lambda: None)
+    monkeypatch.setattr(bot, "load_seen", lambda: set())
+    monkeypatch.setattr(bot, "beat", lambda: None)
+    monkeypatch.setattr(bot, "read_posts", lambda ctx: [])
+    opened, sleeps = [], []
+    monkeypatch.setattr(bot, "open_browser", lambda p, headless: opened.append(1) or FakeContext())
+
+    class Stop(Exception):
+        pass
+
+    def fake_sleep(_):
+        sleeps.append(1)
+        if len(sleeps) >= 5:
+            raise Stop
+
+    monkeypatch.setattr(bot.time, "sleep", fake_sleep)
+
+    class PW:
+        def __enter__(self):
+            return FakePlaywright()
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(bot, "sync_playwright", lambda: PW())
+    try:
+        bot.run()
+    except Stop:
+        pass
+    assert len(opened) == 3          # lancement + relance après la 2e et la 4e vérification
